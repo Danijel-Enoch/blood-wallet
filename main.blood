@@ -36,6 +36,7 @@ pub fn holdings() -> Vec<Holding> {
 
 pub const ADDRESS: str = "0x71C7…976F"
 
+
 fn heading<Msg>(mut v: ui.View<Msg>, key: str, text: str, role: ui.tokens.Ink, scale: f32, face: u8) {
     let st = v.style(ui.Style {
         color: .Some(ink(role))
@@ -90,13 +91,12 @@ fn holding_row(mut v: ui.View<Msg>, i: u64, h: Holding) {
         hover_bg: .Some(ui.Color.over_srgb(tone(.Raised), ink(.Text), 0.06))
     })
     v.row_ix(i, ui.Box { style: row, align: .Center, gap: 10.0 }) { mut v =>
-        ui.kit.avatar_initials(mut v, "mark", h.symbol, 26.0, tone(.Overlay), ink(.Accent), .Circle)
-        v.col("names", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+        ui.kit.avatar_initials(mut v, "mark", h.symbol[0u64..2u64], 26.0, tone(.Overlay), ink(.Accent), .Circle)
+        v.col("names", ui.Box { gap: 1.0 }) { mut v =>
             heading(mut v, "sym", h.symbol, .Text, 0.95, ui.FACE_MEDIUM)
             heading(mut v, "name", h.name, .Faint, 0.8, ui.FACE_REGULAR)
         }
-        v.space()
-        v.col("amts", ui.Box { w: .Hug, gap: 1.0, align: .End }) { mut v =>
+        v.col("amts", ui.Box { gap: 1.0, align: .End }) { mut v =>
             heading(mut v, "amt", h.amount, .Text, 0.95, ui.FACE_TABULAR_MONO)
             heading(mut v, "fiat", h.fiat, .Faint, 0.8, ui.FACE_TABULAR_MONO)
         }

@@ -58,15 +58,32 @@ inside the `ui.web` package and is copied in by `tools/build-extension.sh`.
       refuses to instantiate the module
 - [x] 360×600 popup shell carrying the `#surface` / `#back` / `#labels` / `#access` nodes
       `host.js` requires
-- [ ] **`wasm-ld` on `PATH`** (`brew install lld`). Blood's wasm target links with it, and
-      Xcode does not ship it. This is the only thing standing between the repo and a
-      loadable extension.
-- [ ] `tools/build-extension.sh` run end to end, then `chrome://extensions` →
-      Developer mode → Load unpacked → `dist/`
+- [x] **`wasm-ld` on `PATH`** (`brew install lld`) — Blood's wasm target links with it and
+      Xcode does not ship it
+- [x] `tools/build-extension.sh` runs end to end; `dist/surface.wasm` is ~830 KB and the
+      popup paints in Chrome
+- [ ] **Text is clipped by a few pixels at the end of every run** inside styled containers —
+      see "Known issue" below. Fix before phase 3 adds more text.
 - [ ] A size budget for `surface.wasm`, recorded per release
+- [ ] Measure first paint on the Canvas 2D fallback path, not only on WebGPU; a popup is a
+      short-lived page and the renderer prefers WebGPU
 
-Risk to watch: the renderer prefers WebGPU and falls back to Canvas 2D. A popup is a
-short-lived page, so measure first paint on the fallback path, not only on WebGPU.
+### Known issue: clipped text in the web host
+
+In the browser the last glyph of a text run is cut off inside the token rows and the address
+chip (`Ethereum` renders as `Ethereun`, `0x71C7…976F` loses the `F`). Text directly under the
+root column renders whole.
+
+What has been ruled out: it is not available width. Making the inner columns `.Fill`, hugging
+them, and adding trailing padding to both the text style and the containing box all leave the
+clipping pixel-identical. The upstream `ui.web` notes say the browser host maps Canvas fonts
+across the `FACE_*` slots with *approximate* `OutlineText` measurement, so the likely cause is
+a measured run width a few percent short of what Canvas paints, with the overflow clipped by
+the nearest rounded container.
+
+Next things to try: render the same view through `blood run` to confirm the native window is
+correct and isolate this to the web host; compare `read_surface_runs` widths against
+`ctx.measureText` in `render.js`; then raise it upstream with a minimal reproduction.
 
 ## Phase 3 — The rest of the UI, still with no chain
 

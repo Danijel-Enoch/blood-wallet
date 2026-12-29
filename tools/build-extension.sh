@@ -15,9 +15,12 @@ command -v wasm-ld >/dev/null || { echo 'wasm-ld not on PATH: brew install lld' 
 js=$(blood pkg info ui.web | sed -n 's/^  cached: //p')/js
 [ -d "$js" ] || { echo "ui.web js not found at $js (run: blood pkg fetch)" >&2; exit 1; }
 
+rm -rf "$out"
 mkdir -p "$out"
 blood build wallet --emit cdylib --target wasm32-unknown-unknown -o "$out/surface.wasm"
 cp "$root/extension/manifest.json" "$root/extension/popup.html" "$out/"
 cp "$js/abi.js" "$js/trap.js" "$js/host.js" "$js/window.js" "$js/render.js" "$js/editor.js" "$out/"
+# The package cache is read-only, so the copies arrive unwritable.
+chmod -R u+w "$out"
 
 echo "built $out — load it with chrome://extensions → Developer mode → Load unpacked"

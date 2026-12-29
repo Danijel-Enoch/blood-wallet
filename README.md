@@ -44,6 +44,10 @@ tools/build-extension.sh
 
 Then `chrome://extensions` → Developer mode → Load unpacked → `dist/`.
 
+Known issue: in the browser the last glyph of a text run is clipped inside styled containers.
+It is not a width problem — see "Known issue" in [ROADMAP.md](ROADMAP.md) for what has been
+ruled out and what to try next.
+
 The browser host JavaScript (`host.js`, `window.js`, `render.js`, `editor.js`, `abi.js`,
 `trap.js`) is not vendored here. It ships inside the `ui.web` package and the build script
 copies it out of the package cache, so it stays in step with the compiler.
