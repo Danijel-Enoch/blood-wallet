@@ -1,0 +1,149 @@
+namespace wallet
+
+/// Every number and address below is placeholder copy. No chain, RPC or key material
+/// is touched anywhere in this package yet; see ROADMAP.md phase 4.
+@derive(Copy, Eq)
+pub enum Msg {
+    Tab { ix: u64 }
+    Send
+    Receive
+    Swap
+    CopyAddress
+    Dismiss
+}
+
+@derive(Copy, Eq)
+pub struct State {
+    tab: u64 = 0
+    /// Set after `CopyAddress`, cleared by `Dismiss`, so the popup can show one toast.
+    note: bool = false
+}
+
+pub struct Holding {
+    pub symbol: str
+    pub name: str
+    pub amount: str
+    pub fiat: str
+}
+
+pub fn holdings() -> Vec<Holding> {
+    [
+        Holding { symbol: "ETH", name: "Ethereum", amount: "1.284", fiat: "$4,118.22" }
+        Holding { symbol: "USDC", name: "USD Coin", amount: "920.00", fiat: "$920.00" }
+        Holding { symbol: "WBTC", name: "Wrapped BTC", amount: "0.0151", fiat: "$1,402.90" }
+    ]
+}
+
+pub const ADDRESS: str = "0x71C7…976F"
+
+fn heading<Msg>(mut v: ui.View<Msg>, key: str, text: str, role: ui.tokens.Ink, scale: f32, face: u8) {
+    let st = v.style(ui.Style {
+        color: .Some(ink(role))
+        font: ui.Font { scale: scale, face: face, explicit_face: true }
+    })
+    v.text(key, text, st)
+}
+
+fn header(mut v: ui.View<Msg>, s: State) {
+    let chip = v.style(ui.Style {
+        pad: pad_xy(10.0, 5.0)
+        radius: 999.0
+        corners: .Capsule
+        bg: .Some(tone(.Raised))
+        hover_bg: .Some(ui.Color.over_srgb(tone(.Raised), ink(.Text), 0.08))
+        color: .Some(ink(.Quiet))
+        font: ui.Font { scale: 0.85 }
+    })
+    v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        ui.kit.avatar_initials(mut v, "who", "A1", 28.0, tone(.Overlay), ink(.Accent), .Circle)
+        v.col("who_text", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+            heading(mut v, "acct", "Account 1", .Title, 0.95, ui.FACE_SEMIBOLD)
+            v.text("addr", ADDRESS, chip)
+            v.on_click(.CopyAddress)
+        }
+        v.space()
+        ui.kit.badge(mut v, "net", if s.note { "copied" } else { "Sepolia" }, if s.note { .Ok } else { .Accent }, SKIN)
+    }
+}
+
+fn balance(mut v: ui.View<Msg>) {
+    v.col("bal", ui.Box { gap: 2.0, align: .Start }) { mut v =>
+        heading(mut v, "bal_label", "Total balance", .Faint, 0.85, ui.FACE_REGULAR)
+        heading(mut v, "bal_value", "$6,441.12", .Title, 1.0, ui.FACE_BOLD)
+        heading(mut v, "bal_delta", "+$112.40 · 1.78% today", .Ok, 0.85, ui.FACE_REGULAR)
+    }
+}
+
+fn actions(mut v: ui.View<Msg>) {
+    v.row("acts", ui.Box { gap: 8.0 }) { mut v =>
+        ui.kit.button(mut v, "send", "Send", ui.kit.ButtonStyle { kind: .Primary, fill: true }, SKIN, .Send)
+        ui.kit.button(mut v, "recv", "Receive", ui.kit.ButtonStyle { kind: .Secondary, fill: true }, SKIN, .Receive)
+        ui.kit.button(mut v, "swap", "Swap", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, SKIN, .Swap)
+    }
+}
+
+fn holding_row(mut v: ui.View<Msg>, i: u64, h: Holding) {
+    let row = v.style(ui.Style {
+        pad: pad_xy(10.0, 9.0)
+        radius: 10.0
+        bg: .Some(tone(.Raised))
+        hover_bg: .Some(ui.Color.over_srgb(tone(.Raised), ink(.Text), 0.06))
+    })
+    v.row_ix(i, ui.Box { style: row, align: .Center, gap: 10.0 }) { mut v =>
+        ui.kit.avatar_initials(mut v, "mark", h.symbol, 26.0, tone(.Overlay), ink(.Accent), .Circle)
+        v.col("names", ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+            heading(mut v, "sym", h.symbol, .Text, 0.95, ui.FACE_MEDIUM)
+            heading(mut v, "name", h.name, .Faint, 0.8, ui.FACE_REGULAR)
+        }
+        v.space()
+        v.col("amts", ui.Box { w: .Hug, gap: 1.0, align: .End }) { mut v =>
+            heading(mut v, "amt", h.amount, .Text, 0.95, ui.FACE_TABULAR_MONO)
+            heading(mut v, "fiat", h.fiat, .Faint, 0.8, ui.FACE_TABULAR_MONO)
+        }
+    }
+}
+
+fn token_list(mut v: ui.View<Msg>) {
+    let rows = holdings()
+    v.col("tokens", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+        for i in 0..rows.len() {
+            holding_row(mut v, i, rows[i])
+        }
+    }
+}
+
+fn activity(mut v: ui.View<Msg>) {
+    v.col("acts_empty", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+        heading(mut v, "empty", "No activity yet", .Quiet, 0.95, ui.FACE_MEDIUM)
+        heading(mut v, "empty_sub", "Transactions appear once a chain is connected.", .Faint, 0.8, ui.FACE_REGULAR)
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let page = v.style(ui.Style { pad: pad_all(14.0), bg: .Some(tone(.Base)) })
+    v.col("root", ui.Box { style: page, h: .Fill, gap: 14.0 }) { mut v =>
+        header(mut v, s)
+        ui.kit.divider_h(mut v, "rule", SKIN)
+        balance(mut v)
+        actions(mut v)
+        ui.kit.tabs(mut v, "tabs", ["Tokens", "Activity"], s.tab, .Underline, SKIN) { ix => Msg.Tab { ix: ix } }
+        if s.tab == 0 { token_list(mut v) } else { activity(mut v) }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Tab { ix } => s.tab = ix
+        .CopyAddress => {
+            s.note = true
+            cmds.after(std.time.millis(1200), .Dismiss)
+        }
+        .Dismiss => s.note = false
+        // Send/Receive/Swap are UI-only until phase 4 wires a provider.
+        _ => {}
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } { ui.app.run("Blood Wallet", 360.0, 600.0, State {}, draw, on) }
+}

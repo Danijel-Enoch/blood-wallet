@@ -1,0 +1,21 @@
+namespace wallet
+
+/// Palette taken from the Blood UI design-system kit (`ui.tokens`): surfaces are
+/// `Tone` roles, text is `Ink` roles. Nothing here invents a colour.
+pub const SKIN: ui.tokens.Theme = ui.tokens.Theme.Dark
+
+pub fn tone(role: ui.tokens.Tone) -> ui.Color {
+    ui.Color.from_rgb(SKIN.tone(role).rgb, 1.0)
+}
+
+pub fn ink(role: ui.tokens.Ink) -> ui.Color {
+    ui.Color.from_rgb(SKIN.ink(role).rgb, 1.0)
+}
+
+pub fn pad_all(n: f32) -> ui.Insets {
+    ui.Insets { left: n, top: n, right: n, bottom: n }
+}
+
+pub fn pad_xy(x: f32, y: f32) -> ui.Insets {
+    ui.Insets { left: x, top: y, right: x, bottom: y }
+}

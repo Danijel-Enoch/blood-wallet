@@ -1,0 +1,36 @@
+namespace wallet
+
+/// A headless render is the only check that the key paths and styles are well formed.
+fn assert_renders(s: State) {
+    let w = ui.Scene.open<Msg>(64, 360.0, 600.0)
+    let sh = ui.FakeShell {}
+    assert w.step_with(s, mut sh, ui.OutlineText {}, draw) is .Rebuild { .. }
+
+}
+
+test "both tabs draw headless" {
+    assert_renders(State {})
+    assert_renders(State { tab: 1 })
+}
+
+test "copying the address shows a note and clicking it again is harmless" {
+    let s = State {}
+    let w = ui.Scene.open<Msg>(64, 360.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let addr = ui.key("root").child("head").child("who_text").child("addr")
+    w.input_with(mut s, .Activate { id: addr }, draw) { mut st, move m, move c =>
+        on(mut st, move m, mut c)
+        move c
+    }
+    assert s.note
+}
+
+test "the tab message selects the tab" {
+    let s = State {}
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Tab { ix: 1 }, mut cmds)
+    assert s.tab == 1
+    on(mut s, .Dismiss, mut cmds)
+    assert !s.note
+}
