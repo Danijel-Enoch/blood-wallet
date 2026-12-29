@@ -1,0 +1,223 @@
+namespace wallet
+
+// The whole wallet in one Wasm export. The browser shell moves bytes and performs
+// effects it is told to perform; every decision, format and rule is on this side.
+//
+//   route     classify a page's method, and answer it outright when possible
+//   describe  turn an approved-pending request into the screen the user sees
+//   plan      which node reads a transaction still needs
+//   apply     fold those reads back into the transaction
+//   sign_tx   the exact object triblood signs
+//   inputs    what the shell must hand to triblood once the user approves
+//   home      the wallet's own screen
+//   chains    the networks this wallet will use
+
+@derive(std.Json)
+pub struct RouteIn {
+    pub method: str = ""
+    pub chain_id: str = ""
+    pub address: str = ""
+    pub allowed: bool = false
+    pub unlocked: bool = false
+    /// The page's `params`, so `wallet_switchEthereumChain` is checked here too.
+    pub params: str = "[]"
+}
+
+@derive(std.Json)
+pub struct DescribeIn {
+    pub kind: str = ""
+    pub origin: str = ""
+    pub chain_id: str = ""
+    pub address: str = ""
+    /// Unix seconds, from the shell: a Wasm module with no imports has no clock.
+    pub now: u64 = 0u64
+    /// The page's `params` array, raw. The shell never looks inside it.
+    pub params: str = "[]"
+    /// The filled transaction, for `tx` only; everything else comes from `params`.
+    pub tx: Tx = Tx {}
+}
+
+@derive(std.Json)
+pub struct PlanIn {
+    pub params: str = "[]"
+    pub address: str = ""
+}
+
+@derive(std.Json)
+pub struct ApplyIn {
+    pub params: str = "[]"
+    pub got: Fetched = Fetched {}
+}
+
+@derive(std.Json)
+pub struct SignIn {
+    pub tx: Tx = Tx {}
+    pub chain_id: str = ""
+}
+
+@derive(std.Json)
+pub struct HomeIn {
+    pub address: str = ""
+    pub chain_id: str = ""
+    /// The raw `eth_getBalance` result, or empty when the node could not be read.
+    pub balance: str = ""
+    pub note: str = ""
+}
+
+@export("wallet_call")
+pub fn wallet_call(op: [u8], input: [u8], mut out: [u8]) -> i32 {
+    let name = std.text.from_utf8_slice(op) ?? ""
+    let text = std.text.from_utf8_slice(input) ?? "{}"
+    let reply = dispatch(name, text)
+    let n = reply.len()
+    if n > out.len() { return -5 }
+    for i in 0u64..n {
+        out[i] = reply.byte(i)
+    }
+    n.to_i32()
+}
+
+fn dispatch(op: str, input: str) -> str {
+    match op {
+        "chains" => chains_json()
+        "route" => route_json(input)
+        "describe" => describe_json(input)
+        "plan" => plan_json(input)
+        "apply" => apply_json(input)
+        "sign_tx" => sign_json(input)
+        "inputs" => inputs_json(input)
+        "home" => home_json(input)
+        _ => error_json(-32601, "Unknown op ${op}")
+    }
+}
+
+pub fn error_json(code: i64, message: str) -> str {
+    "{\"error\":{\"code\":${code},\"message\":${json_text(message)}}}"
+}
+
+fn chains_json() -> str {
+    let list = std.bytes.Bytes.new()
+    let all = chains()
+    for i in 0u64..all.len() {
+        if i > 0u64 { list.push_str(",") }
+        list.push_str(std.json.encode<Chain>(all[i]))
+    }
+    "{\"default\":${json_text(DEFAULT_CHAIN)},\"chains\":[${list.to_str() ?? ""}]}"
+}
+
+/// Classifies one method and, when no node and no user are needed, answers it.
+fn route_json(input: str) -> str {
+    let .Ok(got) = try std.json.decode<RouteIn>(input) else {
+        return error_json(-32700, "Malformed route input")
+    }
+    let route = classify(got.method)
+    let ctx = Context {
+        method: got.method, chain_id: got.chain_id, address: got.address
+        allowed: got.allowed, unlocked: got.unlocked
+        want_chain: chain_from_params(got.params)
+    }
+    let gated = gate(ctx, route)
+    if is_err(gated) { return error_json(gated.code, gated.message) }
+
+    if route.route == "local" {
+        let answer = local(ctx)
+        if is_err(answer) { return error_json(answer.code, answer.message) }
+        return "{\"route\":\"local\",\"result\":${answer.json}}"
+    }
+    "{\"route\":${json_text(route.route)},\"kind\":${json_text(route.kind)}}"
+}
+
+/// The approval screen, as the UI state to push straight into the view.
+fn describe_json(input: str) -> str {
+    let .Ok(got) = try std.json.decode<DescribeIn>(input) else {
+        return error_json(-32700, "Malformed describe input")
+    }
+    let chain = chain_of(got.chain_id) ?? default_chain()
+    let rows = match got.kind {
+        "connect" => describe_connect(got.address, chain)
+        "sign" => describe_sign(message_from_params(got.params), got.address)
+        "typed" => describe_typed_params(got.params, got.now)
+        "tx" => describe_tx(got.tx, chain)
+        "chain" => describe_chain(chain, chain_of(chain_from_params(got.params)) ?? default_chain())
+        _ => []
+    }
+    let state = State {
+        screen: "approve"
+        address: short_address(got.address)
+        chain: chain.name.clone()
+        request: Request {
+            kind: got.kind.clone()
+            // Shown verbatim: the origin is the one fact that decides whether
+            // this is the site the user thinks it is.
+            origin: got.origin.clone()
+            title: request_title(got.kind)
+            warn: request_warn(got.kind)
+            rows: move rows
+        }
+    }
+    std.json.encode<State>(state)
+}
+
+fn plan_json(input: str) -> str {
+    let .Ok(got) = try std.json.decode<PlanIn>(input) else {
+        return error_json(-32700, "Malformed plan input")
+    }
+    let calls = plan(tx_from_params(got.params), got.address)
+    let list = std.bytes.Bytes.new()
+    for i in 0u64..calls.len() {
+        if i > 0u64 { list.push_str(",") }
+        // `params` is already JSON, so it is spliced rather than encoded again.
+        list.push_str("{\"need\":${json_text(calls[i].need)}")
+        list.push_str(",\"method\":${json_text(calls[i].method)}")
+        list.push_str(",\"params\":${calls[i].params}}")
+    }
+    "{\"calls\":[${list.to_str() ?? ""}]}"
+}
+
+fn apply_json(input: str) -> str {
+    let .Ok(got) = try std.json.decode<ApplyIn>(input) else {
+        return error_json(-32700, "Malformed apply input")
+    }
+    "{\"tx\":${std.json.encode<Tx>(apply(tx_from_params(got.params), got.got))}}"
+}
+
+fn sign_json(input: str) -> str {
+    let .Ok(got) = try std.json.decode<SignIn>(input) else {
+        return error_json(-32700, "Malformed sign input")
+    }
+    "{\"tx\":${for_signing(got.tx, got.chain_id)}}"
+}
+
+/// Everything the shell needs to carry out an approved request, with every
+/// choice already made on this side.
+fn inputs_json(input: str) -> str {
+    let .Ok(got) = try std.json.decode<DescribeIn>(input) else {
+        return error_json(-32700, "Malformed inputs input")
+    }
+    match got.kind {
+        "sign" => "{\"message_hex\":${json_text(sign_bytes_hex(got.params))}}"
+        "typed" => "{\"typed_index\":${typed_index(got.params)}}"
+        "chain" => "{\"chain_id\":${json_text(chain_from_params(got.params))}}"
+        _ => "{}"
+    }
+}
+
+fn home_json(input: str) -> str {
+    let .Ok(got) = try std.json.decode<HomeIn>(input) else {
+        return error_json(-32700, "Malformed home input")
+    }
+    let chain = chain_of(got.chain_id) ?? default_chain()
+    // A dead endpoint must not blank the wallet; the address still matters.
+    let shown = if got.balance == "" {
+        "— ${chain.symbol}"
+    } else {
+        "${format_units(parse_quantity(got.balance), chain.decimals, 6u64)} ${chain.symbol}"
+    }
+    std.json.encode<State>(State {
+        screen: "home"
+        address: short_address(got.address)
+        chain: chain.name.clone()
+        balance: move shown
+        note: got.note.clone()
+    })
+}

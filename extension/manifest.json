@@ -1,12 +1,33 @@
 {
   "manifest_version": 3,
   "name": "Blood Wallet",
-  "version": "0.1.0",
-  "description": "An Ethereum wallet interface written in Blood. UI only — no keys, no network, no chain.",
+  "version": "0.2.0",
+  "description": "An Ethereum wallet written in Blood. Signing and encoding by triblood; the interface by the Blood UI kit.",
   "action": {
     "default_title": "Blood Wallet",
     "default_popup": "popup.html"
   },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": ["storage", "alarms", "tabs", "clipboardWrite"],
+  "host_permissions": ["https://*/*"],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["inpage.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "world": "MAIN"
+    }
+  ],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   }

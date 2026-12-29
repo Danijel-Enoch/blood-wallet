@@ -1,177 +1,149 @@
 # Blood Wallet — roadmap
 
-An Ethereum wallet browser extension written in [Blood](https://blood-lang.org/), drawn
-with the Blood UI design-system kit (`pkg/ui`, `ui.kit`, `ui.tokens`).
+An Ethereum wallet browser extension written in [Blood](https://blood-lang.org/), drawn with
+the Blood UI design-system kit and signing through
+[triblood](https://danijel-enoch.github.io/triblood/).
 
-Current state: **phase 1 done, phase 2 blocked on one tool.** There is no chain code, no
-RPC, no key material and no `dApp` surface anywhere in this repository yet. Every figure
-in the popup is placeholder copy.
+Current state: **connects to dApps and signs.** The provider, the approval screens, the
+routing table, key storage and the Uniswap path all work. What remains is wallet-side
+screens (send, activity, settings), ERC-20 discovery, and the audit that has to happen
+before any of this touches mainnet.
 
-## Why these phases are in this order
+## The rule the plan is built around
 
-Blood is early pre-alpha, and its own documentation says the cryptography and TLS are
-unaudited and must not be used in production. That single fact sets the shape of this
-plan: all the UI, layout, accessibility and interaction work happens first, against
-static data, where being pre-alpha costs nothing. Key material arrives last, and only
-behind an explicit decision about whose crypto signs (phase 5).
+Blood is early pre-alpha, and triblood says plainly that its cryptography is unaudited and
+its u256 and secp256k1 code is not constant-time. So the order of work was: everything that
+is safe to get wrong first, keys last, and mainnet not at all until phase 9. The default
+network is Sepolia and the transaction approval screen says so on every confirmation.
 
 ---
 
 ## Phase 0 — Toolchain *(done)*
 
-- `blood 0.0.26` installed under `~/.blood`; `export PATH="$HOME/.blood/bin:$PATH"`.
-- `blood new` package, with `ui`, `ui.app`, `ui.tokens` and `ui.web` as dependencies.
-- The agent skill for Blood ships with the toolchain at
-  `~/.blood/toolchains/v0.0.26/share/skill/SKILL.md`; read it before editing `.blood`.
+`blood 0.0.26` under `~/.blood`; `wasm-ld` from `brew install lld` for the Wasm target. The
+agent skill ships with the toolchain at `share/skill/SKILL.md`.
 
-Inner loop: `blood test`. Finish gate: `blood check` + `blood lint` + `blood build`.
+Inner loop `blood test`; finish gate `blood check` + `blood lint` + `blood build`.
 
 ## Phase 1 — The popup, drawn *(done)*
 
-| File | Holds |
+Home and approval screens in `pkg/ui`, with every colour resolved through `ui.tokens`
+(`Tone` for surfaces, `Ink` for text) so one constant switches the whole popup between
+themes. Controls are `ui.kit`. Headless tests through `ui.Scene` + `ui.FakeShell`.
+
+## Phase 2 — Running in Chrome *(done)*
+
+`surface.wasm` built for `wasm32-unknown-unknown`, loaded by the `ui.web` browser host in an
+MV3 popup with `'wasm-unsafe-eval'` in the page CSP.
+
+Two anchored patches, applied at build time, expose the Wasm instance so the popup can hand
+the Blood module its state: `window.js` returns `exports` and `handle`, and `host.js` calls
+an `onWindow` hook. They fail the build loudly if `ui.web` moves, rather than silently
+skipping.
+
+### Fixed along the way: clipped text
+
+The browser host measures a text run a few pixels short of what Canvas paints, so the last
+glyph of every label was cut off. Container width, hugging, `clip_children` and padding all
+made no difference — the clip is the text node's own measured bounds. Measurement includes a
+trailing space, so `fits()` in `main.blood` appends one and buys back the slack. It is
+marked as a shortcut: drop it when `ui.web` measures Canvas runs exactly.
+
+## Phase 3 — Everything in Blood *(done)*
+
+The wallet's logic lives in Wasm compiled from Blood, not in the extension's JavaScript.
+
+| Blood | Owns |
 |---|---|
-| `theme.blood` | the palette, read out of `ui.tokens` — `Tone` for surfaces, `Ink` for text |
-| `main.blood` | `State`, `Msg`, `draw`, `on`, and a native-window `main` for fast iteration |
-| `main_tests.blood` | headless render and interaction tests, no window and no GPU |
+| `policy.blood` | the routing table: local, read, approve or refuse, and the gate before any approval |
+| `describe.blood` | every approval screen, and all parsing of page-supplied params |
+| `num.blood` | quantity parsing and formatting as integers end to end |
+| `fees.blood` | which node reads a transaction needs, and the EIP-1559 fee ceiling |
+| `chains.blood` | the network list |
+| `api.blood` | `wallet_call`, one export, JSON in and JSON out |
 
-What is on screen: account chip with a copyable address, network badge, total balance,
-Send / Receive / Swap, a Tokens / Activity tab pair, and a holdings list.
+The JavaScript that remains is transport and effects with no decisions in it. What cannot
+move, and why, is in the README: EIP-1193 is a JavaScript interface, MV3 service workers
+need a JavaScript entry point, and `chrome.*` and `fetch` are JavaScript bindings a module
+with no imports cannot reach.
 
-Two things to keep doing from here:
+## Phase 4 — Storage and keys *(done, with a caveat)*
 
-- **No colour is invented.** `tone(.Raised)` and `ink(.Quiet)` resolve through
-  `ui.tokens.Theme`, so one line switches the whole popup to the light theme, and the
-  kit's WCAG contrast helpers keep applying.
-- **Every screen gets a headless test.** `ui.Scene.open` + `ui.FakeShell` + `ui.OutlineText`
-  run `draw` and `on` with no window, so the UI is testable in CI from day one.
+- The recovery phrase is encrypted with PBKDF2-SHA-256 (600k iterations) and AES-GCM
+  through WebCrypto, and stored in `chrome.storage.local`.
+- The unlocked account lives in `chrome.storage.session`, which is cleared when the browser
+  closes and unreadable by pages. It is there rather than in a variable because MV3 stops
+  the worker after seconds of idle, which would otherwise re-prompt on every click.
+- Auto-lock after 15 minutes, via `chrome.alarms`.
+- Onboarding and unlock are native HTML password fields on purpose: that is what a password
+  manager, a screen reader and the browser's own autofill expect.
 
-## Phase 2 — Running in Chrome *(next)*
+**The caveat:** key derivation and signing run through triblood's unaudited code. This is
+fine on a testnet and is not fine with real funds.
 
-The popup is a WebAssembly module in an `MV3` extension. The Blood side is written
-(`web.blood` exports `open_surface`, `step_surface`, `edit_surface` and the
-`read_surface_*` planes, adapted from `tools/ui-preview/frame.blood` upstream); the
-browser host (`host.js`, `window.js`, `render.js`, `editor.js`, `abi.js`, `trap.js`) ships
-inside the `ui.web` package and is copied in by `tools/build-extension.sh`.
+## Phase 5 — dApp connectivity *(done)*
 
-- [x] Wasm export layer bound to `ui.web.Surface<Msg>`
-- [x] `MV3` manifest with `'wasm-unsafe-eval'` in `extension_pages` — without it Chrome
-      refuses to instantiate the module
-- [x] 360×600 popup shell carrying the `#surface` / `#back` / `#labels` / `#access` nodes
-      `host.js` requires
-- [x] **`wasm-ld` on `PATH`** (`brew install lld`) — Blood's wasm target links with it and
-      Xcode does not ship it
-- [x] `tools/build-extension.sh` runs end to end; `dist/surface.wasm` is ~830 KB and the
-      popup paints in Chrome
-- [ ] **Text is clipped by a few pixels at the end of every run** inside styled containers —
-      see "Known issue" below. Fix before phase 3 adds more text.
-- [ ] A size budget for `surface.wasm`, recorded per release
-- [ ] Measure first paint on the Canvas 2D fallback path, not only on WebGPU; a popup is a
-      short-lived page and the renderer prefers WebGPU
+- EIP-1193 provider injected in the page's own world; EIP-6963 announcement, so it coexists
+  with other installed wallets instead of fighting over `window.ethereum` — verified against
+  five other wallets installed in the same browser.
+- Connect, per-origin permission, `eth_accounts` revealing nothing until connected.
+- `personal_sign`, `eth_signTypedData_v4`, `eth_sendTransaction`,
+  `wallet_switchEthereumChain`.
+- `wallet_addEthereumChain` and `wallet_watchAsset` refused: both let a page choose what the
+  wallet shows or talks to.
+- Anything not in the routing table is refused, so a method added to Ethereum later cannot
+  reach a key by default.
 
-### Known issue: clipped text in the web host
+## Phase 6 — Transactions *(done)*
 
-In the browser the last glyph of a text run is cut off inside the token rows and the address
-chip (`Ethereum` renders as `Ethereun`, `0x71C7…976F` loses the `F`). Text directly under the
-root column renders whole.
+Nonce, gas and fees are filled from the node following Blood's plan, folded back by Blood,
+and signed by triblood as a type-2 transaction. The fee ceiling is two base fees plus the
+tip, which covers the 12.5%-per-block rise for several blocks.
 
-What has been ruled out: it is not available width. Making the inner columns `.Fill`, hugging
-them, and adding trailing padding to both the text style and the containing box all leave the
-clipping pixel-identical. The upstream `ui.web` notes say the browser host maps Canvas fonts
-across the `FACE_*` slots with *approximate* `OutlineText` measurement, so the likely cause is
-a measured run width a few percent short of what Canvas paints, with the overflow clipped by
-the nearest rounded container.
+A failing gas estimate surfaces rather than being replaced with a guess: it means the
+transaction would revert, and that is the user's business.
 
-Next things to try: render the same view through `blood run` to confirm the native window is
-correct and isolate this to the web host; compare `read_surface_runs` widths against
-`ctx.measureText` in `render.js`; then raise it upstream with a minimal reproduction.
+## Phase 7 — What a user is actually shown *(done)*
 
-## Phase 3 — The rest of the UI, still with no chain
+The approval screen is the whole security model, so it is where the care went.
 
-Each screen lands with its headless test, using the same placeholder data.
-
-- Onboarding: create / import, the seed-phrase screens, confirmation
-- Lock screen and an idle auto-lock timer (the timer is real; the unlock is not)
-- Send: recipient field, amount with a max button, asset picker, fee tier, review
-- Receive: address and a QR code
-- Swap: pair picker, quote panel, slippage, review
-- Activity: a populated list, per-transaction detail, pending and failed states
-- Settings: networks, tokens, address book, theme, connected sites
-- Empty, loading and error states for all of the above (`ui.kit` has skeletons, spinners,
-  toasts and dialogs; use them rather than inventing any)
-- Keyboard order and screen-reader names checked on every screen — `pkg/ui` projects an
-  accessibility tree into real HTML buttons and inputs, so this is testable, not aspirational
-
-Exit criterion: a reviewer can walk every screen in the popup and never reach a dead end.
-
-## Phase 4 — Storage and state
-
-- Persist settings, the address book and the token list through `chrome.storage` behind one
-  narrow Blood-side interface, so phase 5 can move the secrets elsewhere without touching
-  the UI
-- Service worker for anything that must outlive the popup; the popup is torn down on close
-- Session state: which account, which network, lock state
-
-Still no key material. A wallet that forgets its *preferences* is annoying; one that
-mishandles a seed phrase is a loss event, which is why they are separated by a phase.
-
-## Phase 5 — Keys *(the decision point)*
-
-**Read this before writing any of it.** Blood's `std.crypto`, `std.hash`, `pkg/secp256k1`,
-`pkg/bls` and the TLS packages are explicitly unaudited pre-alpha, and the ownership
-checker has known gaps. Shipping a seed phrase through them to real users is not a defensible
-choice today. So this phase begins with a written decision, not with code:
-
-1. **Audited crypto, Blood UI.** Keygen, `BIP-39`/`BIP-32` derivation and signing run in
-   an audited JS/Wasm library in the extension; Blood owns only the interface. Recommended.
-2. **Blood crypto, testnet only.** `pkg/secp256k1` behind a build flag that refuses mainnet
-   chain IDs, as a contribution to Blood rather than a product.
-3. **Wait.** Ship phases 1–4 as an interface shell until Blood's crypto is audited.
-
-Whichever is chosen: keys never enter `draw`, never enter a `Msg`, and never cross the
-Wasm boundary as a plain string. Use `std.crypto.Secret` and `std.Redacted` for anything
-that must be held, and zero it on exit.
-
-## Phase 6 — Reading the chain
-
-- `eth_getBalance`, `eth_call` for `ERC-20` balances, `eth_getLogs` for history
-- Network list with chain IDs, decimals from the token contracts, not from a hardcoded map
-- Price lookups kept strictly cosmetic, so a dead price feed never blocks a send
-- Fee estimation: `EIP-1559` base fee plus tip
-- The request layer behind Blood's effects (`needs { ... }`), so every screen's tests keep
-  running against a fake provider with no network
-
-A note from the standard library that matters here: token amounts are integers in a token's
-own decimals. Keep them as integers end to end and format only in `draw`. Floats in a balance
-are how wallets lose money.
-
-## Phase 7 — Transactions
-
-- Build, sign and broadcast; nonce management; replacement and cancellation
-- A review screen that shows the real decoded call, not a hex blob
-- Pending → mined → confirmed, surviving a popup close (phase 4's worker earns itself here)
-
-## Phase 8 — dApp connectivity
-
-- `EIP-1193` provider injected by a content script, `EIP-6963` announcement so other
-  wallets coexist
-- The connect prompt, the per-site permission list, `eth_requestAccounts`,
-  `wallet_switchEthereumChain`
-- `personal_sign` and `eth_signTypedData_v4`, each with a review screen that renders the
-  message a human can actually read
-
-Treat every byte from a page as hostile input. The same applies to token names and symbols
-read from chain: they are attacker-controlled strings, and a popup that renders them
-unescaped next to an amount is a phishing surface.
-
-## Phase 9 — Release
-
-- Icons, store listing, a privacy policy that is true
-- Reproducible build from a tagged commit, with the `surface.wasm` hash published
-- An external review of phases 5, 7 and 8 before any mainnet default
+- An unlimited allowance reads `Unlimited`, not as a 49-digit number — the difference
+  between losing one trade and losing the balance.
+- A Permit2 expiry reads as a duration, not as unix seconds.
+- An `approve` call has its spender and allowance read out of the calldata.
+- The origin is shown verbatim and never truncated.
+- A hex `personal_sign` message is decoded so it can be read, and the bytes that get signed
+  are chosen by Blood so the displayed message and the signed message cannot diverge.
+- An unknown selector is shown as the selector. The wallet does not invent a name for a call
+  it cannot read.
 
 ---
 
-## Out of scope for now
+## Still to do
 
-Hardware wallets, multi-chain beyond Ethereum and its L2s, `ERC-4337` account abstraction,
-`NFT`s, and Firefox/Safari packaging. Each is a phase of its own once phase 8 holds.
+### Wallet-side screens
+Send, activity, settings (network picker, address book, connected sites), and the
+account list. Only Send has a stub today, and it says so.
+
+### ERC-20 balances
+The token list is empty. It needs `eth_call` against a balance-of multicall plus a token
+list per chain, with decimals read from the contracts rather than a hardcoded map.
+Token names and symbols are attacker-controlled strings and must be rendered as untrusted
+text next to any amount.
+
+### Known issues
+- `execute(bytes,bytes[],uint256)` and other long values overflow the approval card's value
+  column. Needs truncation with a middle ellipsis, not a clip.
+- A popup closed mid-flow rejects the request correctly, but a service-worker restart
+  during an approval drops the pending promise and the page sees a generic error.
+- No test covers the JavaScript shell; the Blood side has 28.
+
+### Before mainnet
+- An external review of the routing table, the approval screens and the key handling.
+- A decision on crypto: either triblood's code gets audited, or signing moves to an audited
+  library and Blood keeps the policy and the interface.
+- Reproducible builds with published hashes for both Wasm modules.
+- Hardware wallet support, which removes the key-handling question entirely.
+
+### Out of scope for now
+Non-EVM chains, ERC-4337 account abstraction, NFTs, and Firefox or Safari packaging.

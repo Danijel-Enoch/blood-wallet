@@ -1,0 +1,40 @@
+namespace wallet
+
+test "quantities parse from hex and decimal" {
+    assert dec(parse_quantity("0x0")) == "0"
+    assert dec(parse_quantity("0x1bc16d674ec80000")) == "2000000000000000000"
+    assert dec(parse_quantity("25000000")) == "25000000"
+    assert dec(parse_quantity("")) == "0"
+    assert dec(parse_quantity("not a number")) == "0"
+}
+
+test "balances format without floats" {
+    assert format_units(parse_quantity("0x1bc16d674ec80000"), 18u64, 6u64) == "2"
+    assert format_units(parse_quantity("1284000000000000000"), 18u64, 6u64) == "1.284"
+    assert format_units(parse_quantity("25000000"), 6u64, 6u64) == "25"
+    assert format_units(parse_quantity("1"), 18u64, 6u64) == "0"
+    assert format_units(parse_quantity("100000000000000"), 18u64, 6u64) == "0.0001"
+    assert format_units(parse_quantity("1500000000"), 9u64, 3u64) == "1.5"
+    assert format_units(parse_quantity("0"), 18u64, 6u64) == "0"
+}
+
+test "an unlimited allowance is named, not counted" {
+    // What Uniswap's Permit2 sends for "forever", and the ERC-20 equivalent.
+    assert amount_text("1461501637330902918203684832716283019655932542975") == "Unlimited"
+    assert amount_text("0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff") == "Unlimited"
+    assert amount_text("25000000") == "25000000"
+}
+
+test "an expiry reads as a duration" {
+    let now = 1767000000u64
+    assert expiry_text("${now + 1800u64}", now) == "0 hours"
+    assert expiry_text("${now + 90000u64}", now) == "1 days"
+    assert expiry_text("${now + 2592000u64}", now) == "30 days"
+    assert expiry_text("${now - 10u64}", now) == "Already expired"
+    assert expiry_text("${now + 999999999u64}", now) == "Never"
+}
+
+test "an address is shortened only when there is something to cut" {
+    assert short_address("0x71C7656EC7ab88b098defB751B7401B5f6d8976F") == "0x71C7…976F"
+    assert short_address("0x1234") == "0x1234"
+}

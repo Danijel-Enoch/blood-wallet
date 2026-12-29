@@ -14,13 +14,25 @@
   :is(#access, #access-overlay) input { position: absolute; top: 0; left: 0; pointer-events: auto; user-select: text;
     background: transparent; border: 0; padding: 0 10px; font: 13px system-ui; color: #efeff1; caret-color: #b9d5ff;
     border-radius: 6px; min-width: 0; outline: none }
+
+  /* The password screens are native HTML on purpose: a real password field is what
+     a password manager, a screen reader and the browser's own autofill expect. */
+  #form { padding: 22px 18px; display: flex; flex-direction: column; gap: 9px }
+  #form h1 { font-size: 19px; letter-spacing: -.02em; margin: 0 }
+  #form .lead { color: #9aa2b1; margin: 0 0 6px }
+  #form label { font-size: 12px; color: #9aa2b1; margin-top: 6px }
+  #form input, #form textarea { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: #17171a; color: #edeef0; border: 1px solid #2a2a30; border-radius: 8px; padding: 9px 10px; resize: vertical }
+  #form input:focus, #form textarea:focus { outline: none; border-color: #dc1f3a }
+  #form button { font: 500 13px system-ui; border: 0; border-radius: 8px; padding: 10px 12px; cursor: pointer; margin-top: 4px }
+  #form .primary { background: #dc1f3a; color: #fff }
+  #form .ghost { background: none; color: #9aa2b1; border: 1px solid #2a2a30 }
+  #form .error { color: #ff9a9a; margin: 2px 0 }
+  #form .fine { color: #6e7684; font-size: 11px; line-height: 1.5; margin-top: 10px }
   #error { position: absolute; inset: auto 0 0 0; margin: 0; padding: 10px 12px; background: #2a1416; color: #ffb6b5; font-size: 12px; overflow-wrap: anywhere }
 </style>
-<div id="surface" data-height="600" role="group" aria-label="Blood Wallet">
-  <canvas id="back" aria-hidden="true"></canvas>
-  <canvas id="labels" aria-hidden="true"></canvas>
-  <div id="access"></div>
-</div>
+<div id="app" hidden></div>
+<div id="form" hidden></div>
 <p id="error" role="alert" hidden></p>
-<script type="module" src="host.js"></script>
+<script type="module" src="shell.js"></script>
 </html>

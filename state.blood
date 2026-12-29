@@ -1,0 +1,45 @@
+namespace wallet
+
+/// What the extension shell pushes into the UI, and what the UI hands back.
+/// One JSON object each way keeps the Wasm boundary to two exports.
+@derive(std.Json)
+pub struct Row {
+    pub label: str = ""
+    pub value: str = ""
+}
+
+@derive(std.Json)
+pub struct Holding {
+    pub symbol: str = ""
+    pub name: str = ""
+    pub amount: str = ""
+    pub fiat: str = ""
+}
+
+/// A page is asking for something. `kind` is the dApp method, already grouped by the
+/// shell: `connect`, `sign`, `typed`, `tx` or `chain`.
+@derive(std.Json)
+pub struct Request {
+    pub kind: str = ""
+    pub origin: str = ""
+    pub title: str = ""
+    pub warn: str = ""
+    pub rows: Vec<Row> = []
+}
+
+@derive(std.Json)
+pub struct State {
+    /// `home`, `approve` or `empty`.
+    pub screen: str = "empty"
+    pub address: str = ""
+    pub chain: str = ""
+    pub balance: str = ""
+    pub fiat: str = ""
+    pub tokens: Vec<Holding> = []
+    pub request: Request = Request {}
+    pub tab: u64 = 0
+    /// Set by `on`, drained by `host_take`. Empty means nothing to report.
+    pub outbox: str = ""
+    /// Cleared by the shell on the next push; shows one transient note.
+    pub note: str = ""
+}

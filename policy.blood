@@ -1,0 +1,123 @@
+namespace wallet
+
+/// Which of four things happens to a method a page asked for. This table is the
+/// wallet's security boundary: anything not named here is refused, so a method
+/// added to Ethereum later cannot reach a key by default.
+@derive(std.Json)
+pub struct Route {
+    /// `local` answered from stored state, `read` forwarded to the node,
+    /// `approve` shown to the user first, `deny` refused outright.
+    pub route: str = "deny"
+    /// Which approval screen: `connect`, `sign`, `typed`, `tx` or `chain`.
+    pub kind: str = ""
+    /// Whether the page must already be connected before this is even considered.
+    pub needs_connection: bool = false
+}
+
+/// Methods that read public chain state. No key is involved and nothing is
+/// revealed that a page could not fetch from a node itself.
+fn is_read(method: str) -> bool {
+    match method {
+        "eth_blockNumber" | "eth_call" | "eth_estimateGas" | "eth_feeHistory" => true
+        "eth_gasPrice" | "eth_getBalance" | "eth_getBlockByHash" => true
+        "eth_getBlockByNumber" | "eth_getBlockReceipts" | "eth_getCode" => true
+        "eth_getLogs" | "eth_getProof" | "eth_getStorageAt" => true
+        "eth_getTransactionByHash" | "eth_getTransactionCount" => true
+        "eth_getTransactionReceipt" | "eth_maxPriorityFeePerGas" => true
+        "eth_sendRawTransaction" | "eth_syncing" => true
+        _ => false
+    }
+}
+
+pub fn classify(method: str) -> Route {
+    match method {
+        "eth_chainId" | "net_version" | "web3_clientVersion" | "eth_accounts" =>
+            Route { route: "local" }
+        "wallet_getPermissions" | "wallet_revokePermissions" | "wallet_watchAsset" =>
+            Route { route: "local" }
+        "eth_requestAccounts" =>
+            Route { route: "approve", kind: "connect" }
+        "personal_sign" =>
+            Route { route: "approve", kind: "sign", needs_connection: true }
+        "eth_signTypedData" | "eth_signTypedData_v3" | "eth_signTypedData_v4" =>
+            Route { route: "approve", kind: "typed", needs_connection: true }
+        "eth_sendTransaction" =>
+            Route { route: "approve", kind: "tx", needs_connection: true }
+        "wallet_switchEthereumChain" =>
+            Route { route: "approve", kind: "chain" }
+        _ => if is_read(method) { Route { route: "read" } } else { Route { route: "deny" } }
+    }
+}
+
+/// What the shell needs to know to answer a `local` method or refuse a request.
+@derive(std.Json)
+pub struct Context {
+    pub method: str = ""
+    pub chain_id: str = ""
+    pub address: str = ""
+    pub allowed: bool = false
+    pub unlocked: bool = false
+    /// For `wallet_switchEthereumChain`.
+    pub want_chain: str = ""
+}
+
+/// An EIP-1193 error, or a result already written as JSON text. The result is
+/// raw because its shape differs per method and Blood, not the shell, decides it.
+pub struct Answer {
+    pub json: str = ""
+    pub code: i64 = 0
+    pub message: str = ""
+}
+
+pub fn ok(move json: str) -> Answer {
+    Answer { json: move json }
+}
+
+pub fn err(code: i64, message: str) -> Answer {
+    Answer { code: code, message: message.clone() }
+}
+
+pub fn is_err(a: Answer) -> bool {
+    a.code != 0
+}
+
+/// Answers every method that needs no node and no key.
+pub fn local(ctx: Context) -> Answer {
+    match ctx.method {
+        "eth_chainId" => ok(quoted(ctx.chain_id))
+        "net_version" => ok(quoted(dec(parse_quantity(ctx.chain_id))))
+        "web3_clientVersion" => ok(quoted("BloodWallet/0.3.0"))
+        "eth_accounts" =>
+            if ctx.allowed && ctx.unlocked { ok("[${quoted(ctx.address)}]") } else { ok("[]") }
+        "wallet_getPermissions" =>
+            if ctx.allowed { ok("[{\"parentCapability\":\"eth_accounts\"}]") } else { ok("[]") }
+        "wallet_revokePermissions" => ok("null")
+        // Letting a page add a token to the list is a free phishing surface:
+        // the name and symbol are whatever the page says they are.
+        "wallet_watchAsset" => ok("false")
+        _ => err(-32601, "Unsupported method ${ctx.method}")
+    }
+}
+
+/// The check that runs before any approval screen is shown.
+pub fn gate(ctx: Context, route: Route) -> Answer {
+    if route.route == "deny" {
+        return err(4200, "Blood Wallet does not support ${ctx.method}")
+    }
+    if route.kind == "chain" && chain_of(ctx.want_chain) is .None {
+        return err(4902, "Blood Wallet only uses its built-in networks")
+    }
+    if !ctx.unlocked && route.route != "read" && route.route != "local" {
+        return err(4100, "Wallet is locked")
+    }
+    if route.needs_connection && !ctx.allowed {
+        return err(4100, "Connect this site first")
+    }
+    ok("")
+}
+
+fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str_with(mut out, text, std.json.PutStrOptions {})
+    out.to_str() ?? "\"\""
+}

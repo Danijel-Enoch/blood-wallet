@@ -1,0 +1,279 @@
+namespace wallet
+
+/// Everything a user is shown before they approve something. A page controls all
+/// of this input, so nothing here trusts a length, an index or a field's presence.
+@derive(std.Json)
+pub struct Tx {
+    pub from: str = ""
+    pub to: str = ""
+    pub value: str = "0x0"
+    pub data: str = "0x"
+    pub gas: str = ""
+    pub nonce: str = ""
+    @std.Json(rename: "maxFeePerGas")
+    pub max_fee: str = ""
+    @std.Json(rename: "maxPriorityFeePerGas")
+    pub max_priority: str = ""
+}
+
+/// Calls worth naming. An unknown selector is shown as the selector, never as a
+/// guess: the wallet does not invent a name for a call it cannot read.
+fn selector_name(selector: str) -> str {
+    match selector {
+        "0x095ea7b3" => "approve(address,uint256)"
+        "0xa9059cbb" => "transfer(address,uint256)"
+        "0x23b872dd" => "transferFrom(address,address,uint256)"
+        "0x3593564c" => "execute(bytes,bytes[],uint256)"
+        "0x5ae401dc" => "multicall(uint256,bytes[])"
+        "0x2e1a7d4d" => "withdraw(uint256)"
+        "0xd0e30db0" => "deposit()"
+        _ => selector.clone()
+    }
+}
+
+fn row(label: str, value: str) -> Row {
+    Row { label: label.clone(), value: value.clone() }
+}
+
+// A page's JSON is missing, mistyped and nested however it likes; a malformed
+// read is simply an absent value, never a failure that hides the whole screen.
+fn field(node: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    node.opt_field(key) ?? .None
+}
+
+fn text(node: std.json.Cursor, key: str) -> Option<str> {
+    node.opt_str(key) ?? .None
+}
+
+pub fn describe_tx(tx: Tx, chain: Chain) -> Vec<Row> {
+    let rows: Vec<Row> = [row("Network", chain.name), row("To", short_address(tx.to))]
+    let value = parse_quantity(tx.value)
+    if value != uint.U256.ZERO {
+        rows.push(row("Value", "${format_units(value, chain.decimals, 6u64)} ${chain.symbol}"))
+    }
+    if tx.data.len() >= 10u64 {
+        let selector = tx.data[0u64..10u64].clone()
+        rows.push(row("Calls", selector_name(selector)))
+        // `approve` is the call that hands a contract rights over a balance, so
+        // its two arguments are read out rather than left as an opaque blob.
+        if selector == "0x095ea7b3" && tx.data.len() >= 138u64 {
+            rows.push(row("Spender", short_address("0x${tx.data[34u64..74u64]}")))
+            rows.push(row("Allowance", amount_text("0x${tx.data[74u64..138u64]}")))
+        }
+    }
+    if tx.gas != "" {
+        rows.push(row("Gas limit", dec(parse_quantity(tx.gas))))
+    }
+    if tx.max_fee != "" {
+        rows.push(row("Max fee", "${format_units(parse_quantity(tx.max_fee), 9u64, 3u64)} gwei"))
+    }
+    move rows
+}
+
+/// Reads an `eth_signTypedData_v4` payload without decoding it into a fixed
+/// shape: `message` differs per dApp, and a payload that does not match is shown
+/// as what it is rather than rejected.
+fn typed_rows(root: std.json.Cursor, now_secs: u64) -> Vec<Row> {
+    let rows: Vec<Row> = [row("Type", text(root, "primaryType") ?? "unknown")]
+
+    if field(root, "domain") is .Some(domain) {
+        rows.push(row("Domain", text(domain, "name") ?? "—"))
+        if (domain.opt_u64("chainId") ?? .None) is .Some(id) {
+            rows.push(row("Chain", "${id}"))
+        }
+    }
+
+    let .Some(message) = field(root, "message") else { return move rows }
+    // Permit2 is how Uniswap asks for spending rights. It carries them either as
+    // one `details` object or as a list of them.
+    let permitted = first_permit(message)
+    if permitted is .Some(one) {
+        if text(one, "token") is .Some(token) {
+            rows.push(row("Token", short_address(token)))
+        }
+        if text(one, "amount") is .Some(amount) {
+            rows.push(row("Amount", amount_text(amount)))
+        }
+        if text(one, "expiration") is .Some(expiry) {
+            rows.push(row("Expires", expiry_text(expiry, now_secs)))
+        }
+    }
+    if text(message, "spender") is .Some(spender) {
+        rows.push(row("Spender", short_address(spender)))
+    }
+    move rows
+}
+
+fn permit_node(message: std.json.Cursor) -> Option<std.json.Cursor> {
+    if field(message, "details") is .Some(details) { return .Some(details) }
+    field(message, "permitted")
+}
+
+fn first_permit(message: std.json.Cursor) -> Option<std.json.Cursor> {
+    let .Some(node) = permit_node(message) else { return .None }
+    if (node.kind() ?? std.json.Kind.Null) is .Array {
+        let .Ok(first) = try node.index(0u64) else { return .None }
+        return .Some(first)
+    }
+    .Some(node)
+}
+
+pub fn describe_sign(message: str, address: str) -> Vec<Row> {
+    [row("Account", short_address(address)), row("Message", message)]
+}
+
+pub fn describe_connect(address: str, chain: Chain) -> Vec<Row> {
+    [
+        row("Account", short_address(address))
+        row("Network", chain.name)
+        row("Grants", "Read your address")
+    ]
+}
+
+pub fn describe_chain(from: Chain, to: Chain) -> Vec<Row> {
+    [row("From", from.name), row("To", to.name)]
+}
+
+/// What an approval screen says about itself. The warning is part of the
+/// decision, not decoration: signing here uses unaudited cryptography.
+pub fn request_title(kind: str) -> str {
+    match kind {
+        "connect" => "Connect this site"
+        "sign" => "Sign message"
+        "typed" => "Sign typed data"
+        "tx" => "Confirm transaction"
+        "chain" => "Switch network"
+        _ => "Approve request"
+    }
+}
+
+pub fn request_warn(kind: str) -> str {
+    match kind {
+        "sign" => "Only sign messages you understand"
+        "typed" => "This can grant spending rights"
+        "tx" => "Unaudited signing — testnet only"
+        _ => ""
+    }
+}
+
+// A page's `params` array arrives as raw JSON. Pulling the pieces out happens
+// here rather than in the shell, so the shell never interprets page input.
+
+pub fn tx_from_params(params: str) -> Tx {
+    let src = std.bytes.of_str(params)
+    let root = std.json.Cursor.new(src.view_of())
+    let .Ok(first) = try root.index(0u64) else { return Tx {} }
+    first.decode<Tx>() ?? Tx {}
+}
+
+/// `personal_sign` sends its message hex-encoded. A user cannot judge a message
+/// they cannot read, so it is decoded when it is valid UTF-8 and shown raw when
+/// it is not — never silently reformatted into something it is not.
+pub fn message_from_params(params: str) -> str {
+    let src = std.bytes.of_str(params)
+    let root = std.json.Cursor.new(src.view_of())
+    let .Ok(first) = try root.index(0u64) else { return "" }
+    let raw = first.as_str() ?? ""
+    decode_message(raw)
+}
+
+pub fn decode_message(raw: str) -> str {
+    if !raw.starts_with("0x") || raw.len() % 2u64 != 0u64 { return raw.clone() }
+    let bytes = std.bytes.Bytes.new()
+    loop (i: u64 = 2u64) {
+        if i + 1u64 >= raw.len() {
+            let .Ok(text) = try bytes.to_str() else { return raw.clone() }
+            return move text
+        }
+        let .Some(byte) = hex_byte(raw.byte(i), raw.byte(i + 1u64)) else { return raw.clone() }
+        bytes.push_byte(byte)
+        continue(i + 2u64)
+    }
+}
+
+fn hex_byte(hi: u8, lo: u8) -> Option<u8> {
+    let .Some(h) = hex_digit(hi) else { return .None }
+    let .Some(l) = hex_digit(lo) else { return .None }
+    .Some(h * 16u8 + l)
+}
+
+fn hex_digit(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10u8) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10u8) }
+    .None
+}
+
+/// `eth_signTypedData_v4` puts the address first and the payload second; some
+/// callers still send them the other way round, and the payload may be a JSON
+/// string or an object. Whichever element is the payload is the one we show.
+pub fn describe_typed_params(params: str, now_secs: u64) -> Vec<Row> {
+    let src = std.bytes.of_str(params)
+    let root = std.json.Cursor.new(src.view_of())
+    for i in 0u64..2u64 {
+        let .Ok(node) = try root.index(i) else { continue }
+        if (node.kind() ?? std.json.Kind.Null) is .Object {
+            return typed_rows(node, now_secs)
+        }
+        // An address is a string too, so only a string holding an object counts.
+        let inner = node.as_str() ?? ""
+        if inner.starts_with("{") {
+            let bytes = std.bytes.of_str(inner)
+            return typed_rows(std.json.Cursor.new(bytes.view_of()), now_secs)
+        }
+    }
+    [row("Type", "unknown")]
+}
+
+/// The chain id in `wallet_switchEthereumChain`'s one argument.
+pub fn chain_from_params(params: str) -> str {
+    let src = std.bytes.of_str(params)
+    let root = std.json.Cursor.new(src.view_of())
+    let .Ok(first) = try root.index(0u64) else { return "" }
+    text(first, "chainId") ?? ""
+}
+
+/// The exact bytes `personal_sign` signs, as hex. A page may send its message as
+/// hex or as text; signing the wrong one produces a signature the site rejects,
+/// so the choice is made here and the shell only passes the bytes along.
+pub fn sign_bytes_hex(params: str) -> str {
+    let src = std.bytes.of_str(params)
+    let root = std.json.Cursor.new(src.view_of())
+    let .Ok(first) = try root.index(0u64) else { return "0x" }
+    let raw = first.as_str() ?? ""
+    if raw.starts_with("0x") && raw.len() % 2u64 == 0u64 && is_hex_body(raw) {
+        return raw.clone()
+    }
+    let out = "0x"
+    for i in 0u64..raw.len() {
+        out.push(byte_hex(raw.byte(i)))
+    }
+    move out
+}
+
+fn is_hex_body(raw: str) -> bool {
+    for i in 2u64..raw.len() {
+        if hex_digit(raw.byte(i)) is .None { return false }
+    }
+    true
+}
+
+fn byte_hex(b: u8) -> str {
+    let digits = "0123456789abcdef"
+    let hi = (b / 16u8).to_u64()
+    let lo = (b % 16u8).to_u64()
+    "${digits[hi..hi + 1u64]}${digits[lo..lo + 1u64]}"
+}
+
+/// Which `params` element holds the typed-data payload, or 2 when neither does.
+/// The shell serialises that element; it never decides which one it is.
+pub fn typed_index(params: str) -> u64 {
+    let src = std.bytes.of_str(params)
+    let root = std.json.Cursor.new(src.view_of())
+    for i in 0u64..2u64 {
+        let .Ok(node) = try root.index(i) else { continue }
+        if (node.kind() ?? std.json.Kind.Null) is .Object { return i }
+        if (node.as_str() ?? "").starts_with("{") { return i }
+    }
+    2u64
+}

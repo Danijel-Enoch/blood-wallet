@@ -144,3 +144,33 @@ pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 
     let len = out.len()
     s.surface.copy_surfaces(mut out[0u64..len])
 }
+
+/// The shell pushes the whole UI state in as JSON and reads one word back out.
+/// Two exports is the entire host boundary: no keys, no RPC and no page data
+/// reach this module except as the text the shell chose to show.
+@export("host_push")
+pub fn host_push(handle: u64, data: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Live>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Live>(handle, move s) }
+    let .Ok(text) = try std.text.from_utf8_slice(data) else { return 0u32 }
+    let .Ok(next) = try std.json.decode<State>(text) else { return 0u32 }
+    // `tab` is the UI's own state, not the shell's; a push must not reset it.
+    let tab = s.model.tab
+    s.model = move next
+    s.model.tab = tab
+    s.surface.win.invalidate()
+    1u32
+}
+
+@export("host_take")
+pub fn host_take(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Live>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Live>(handle, move s) }
+    let n = s.model.outbox.len()
+    if n == 0u64 || n > out.len() { return 0u32 }
+    let word = std.mem.take(mut s.model.outbox)
+    for i in 0u64..n {
+        out[i] = word.byte(i)
+    }
+    n.to_u32()
+}

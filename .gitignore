@@ -8,3 +8,4 @@
 *.obj
 /wallet
 dist/
+.cache/

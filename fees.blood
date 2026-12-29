@@ -1,0 +1,109 @@
+namespace wallet
+
+/// A node read the shell should perform on the wallet's behalf. `need` names what
+/// the answer is for, so the shell never has to understand the call it is making.
+@derive(std.Json)
+pub struct Call {
+    pub need: str = ""
+    pub method: str = ""
+    /// Raw JSON, because params differ per method and Blood writes them.
+    pub params: str = "[]"
+}
+
+/// Only the reads a transaction is actually missing. Estimating gas for a
+/// transaction that already carries a limit can fail on a call that would revert,
+/// which would turn a working dApp flow into an error the user cannot act on.
+pub fn plan(tx: Tx, address: str) -> Vec<Call> {
+    let calls: Vec<Call> = []
+    if tx.nonce == "" {
+        calls.push(Call {
+            need: "nonce", method: "eth_getTransactionCount"
+            params: "[${json_text(address)},\"pending\"]"
+        })
+    }
+    if tx.gas == "" {
+        calls.push(Call {
+            need: "gas", method: "eth_estimateGas"
+            params: estimate_params(tx, address)
+        })
+    }
+    if tx.max_fee == "" {
+        calls.push(Call { need: "block", method: "eth_getBlockByNumber", params: "[\"latest\",false]" })
+        calls.push(Call { need: "tip", method: "eth_maxPriorityFeePerGas" })
+    }
+    move calls
+}
+
+fn estimate_params(tx: Tx, address: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("[{\"from\":${json_text(address)}")
+    out.push_str(",\"to\":${json_text(tx.to)}")
+    out.push_str(",\"value\":${json_text(if tx.value == "" { "0x0" } else { tx.value })}")
+    out.push_str(",\"data\":${json_text(if tx.data == "" { "0x" } else { tx.data })}}]")
+    out.to_str() ?? "[]"
+}
+
+/// What the shell fetched, in no particular order. Anything it could not get
+/// arrives as an empty string.
+@derive(std.Json)
+pub struct Fetched {
+    pub nonce: str = ""
+    pub gas: str = ""
+    /// The raw `eth_getBlockByNumber` result, so Blood reads `baseFeePerGas`.
+    pub block: str = ""
+    pub tip: str = ""
+}
+
+/// One gwei, the tip to fall back on when a node will not say.
+const DEFAULT_TIP: u64 = 1000000000u64
+
+pub fn apply(tx: Tx, got: Fetched) -> Tx {
+    let out = tx.clone()
+    if out.value == "" { out.value = "0x0" }
+    if out.data == "" { out.data = "0x" }
+    if out.nonce == "" { out.nonce = got.nonce.clone() }
+    if out.gas == "" { out.gas = got.gas.clone() }
+    if out.max_fee == "" {
+        let tip = if got.tip == "" { uint.U256.from_u64(DEFAULT_TIP) } else { parse_quantity(got.tip) }
+        let base = base_fee(got.block)
+        out.max_priority = hex(tip)
+        // Two base fees of headroom covers the 12.5% per-block rise for several
+        // blocks, so a transaction sent now still lands if the next block spikes.
+        out.max_fee = hex(base.wrapping_mul(uint.U256.from_u64(2u64)).wrapping_add(tip))
+    }
+    move out
+}
+
+fn base_fee(block: str) -> uint.U256 {
+    if block == "" { return uint.U256.ZERO }
+    let src = std.bytes.of_str(block)
+    let root = std.json.Cursor.new(src.view_of())
+    let .Some(text) = root.opt_str("baseFeePerGas") ?? .None else { return uint.U256.ZERO }
+    parse_quantity(text)
+}
+
+/// The object triblood signs. Quantities stay hex strings so nothing is rounded
+/// on the way across.
+pub fn for_signing(tx: Tx, chain_id: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":2,\"chainId\":")
+    out.push_str(dec(parse_quantity(chain_id)))
+    out.push_str(",\"nonce\":")
+    out.push_str(dec(parse_quantity(tx.nonce)))
+    out.push_str(",\"to\":${json_text(tx.to)}")
+    out.push_str(",\"value\":${json_text(hex(parse_quantity(tx.value)))}")
+    out.push_str(",\"gasLimit\":${json_text(hex(parse_quantity(tx.gas)))}")
+    out.push_str(",\"maxFeePerGas\":${json_text(hex(parse_quantity(tx.max_fee)))}")
+    out.push_str(",\"maxPriorityFeePerGas\":${json_text(hex(parse_quantity(tx.max_priority)))}")
+    out.push_str(",\"data\":${json_text(if tx.data == "" { "0x" } else { tx.data })}")
+    out.push_str("}")
+    out.to_str() ?? "{}"
+}
+
+/// A JSON string literal. Every value that crosses into the shell's JSON goes
+/// through here, including addresses and calldata a page supplied.
+pub fn json_text(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str_with(mut out, text, std.json.PutStrOptions {})
+    out.to_str() ?? "\"\""
+}

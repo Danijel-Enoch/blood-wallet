@@ -1,0 +1,57 @@
+namespace wallet
+
+/// The networks this wallet will use. A page can ask to switch between these and
+/// nothing else: `wallet_addEthereumChain` is how a wallet gets turned into a
+/// proxy for an endpoint the user never chose.
+@derive(std.Json)
+pub struct Chain {
+    pub id: str = ""
+    pub name: str = ""
+    pub symbol: str = ""
+    pub decimals: u64 = 18u64
+    pub rpc: str = ""
+    pub explorer: str = ""
+}
+
+pub const DEFAULT_CHAIN: str = "0xaa36a7"
+
+/// Endpoints are public and keyless on purpose: an API key shipped in an
+/// extension bundle is readable by everyone who installs it.
+pub fn chains() -> Vec<Chain> {
+    [
+        Chain {
+            id: "0x1", name: "Ethereum", symbol: "ETH"
+            rpc: "https://ethereum-rpc.publicnode.com", explorer: "https://etherscan.io"
+        }
+        Chain {
+            id: "0x2105", name: "Base", symbol: "ETH"
+            rpc: "https://base-rpc.publicnode.com", explorer: "https://basescan.org"
+        }
+        Chain {
+            id: "0xa4b1", name: "Arbitrum One", symbol: "ETH"
+            rpc: "https://arbitrum-one-rpc.publicnode.com", explorer: "https://arbiscan.io"
+        }
+        Chain {
+            id: "0xa", name: "OP Mainnet", symbol: "ETH"
+            rpc: "https://optimism-rpc.publicnode.com", explorer: "https://optimistic.etherscan.io"
+        }
+        Chain {
+            id: "0xaa36a7", name: "Sepolia", symbol: "ETH"
+            rpc: "https://ethereum-sepolia-rpc.publicnode.com", explorer: "https://sepolia.etherscan.io"
+        }
+    ]
+}
+
+pub fn chain_of(id: str) -> Option<Chain> {
+    let all = chains()
+    for i in 0u64..all.len() {
+        if all[i].id == id { return .Some(all[i].clone()) }
+    }
+    .None
+}
+
+/// The chain to fall back to when nothing is stored, and the one a fresh install
+/// starts on: a testnet, because this build signs with unaudited cryptography.
+pub fn default_chain() -> Chain {
+    chain_of(DEFAULT_CHAIN) ?? Chain { id: DEFAULT_CHAIN, name: "Sepolia", symbol: "ETH" }
+}

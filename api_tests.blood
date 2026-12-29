@@ -1,0 +1,179 @@
+namespace wallet
+
+// The routing table is the wallet's security boundary, so it is tested by name
+// rather than by sampling: a method that reaches a key must do so on purpose.
+
+test "reads, locals and approvals are told apart" {
+    assert classify("eth_chainId").route == "local"
+    assert classify("eth_accounts").route == "local"
+    assert classify("eth_call").route == "read"
+    assert classify("eth_getBalance").route == "read"
+    assert classify("eth_requestAccounts").kind == "connect"
+    assert classify("personal_sign").kind == "sign"
+    assert classify("eth_signTypedData_v4").kind == "typed"
+    assert classify("eth_sendTransaction").kind == "tx"
+    assert classify("wallet_switchEthereumChain").kind == "chain"
+}
+
+test "anything not in the table is refused" {
+    assert classify("eth_sign").route == "deny"
+    assert classify("wallet_addEthereumChain").route == "deny"
+    assert classify("debug_traceTransaction").route == "deny"
+    assert classify("").route == "deny"
+}
+
+test "signing needs an unlocked wallet and a connected site" {
+    let signing = classify("personal_sign")
+    let locked = Context { method: "personal_sign", allowed: true, unlocked: false }
+    assert gate(locked, signing).code == 4100
+
+    let stranger = Context { method: "personal_sign", allowed: false, unlocked: true }
+    assert gate(stranger, signing).code == 4100
+
+    let fine = Context { method: "personal_sign", allowed: true, unlocked: true }
+    assert !is_err(gate(fine, signing))
+}
+
+test "a page cannot name its own network" {
+    let switching = classify("wallet_switchEthereumChain")
+    let made_up = Context { method: "wallet_switchEthereumChain", unlocked: true, want_chain: "0xdead" }
+    assert gate(made_up, switching).code == 4902
+
+    let known = Context { method: "wallet_switchEthereumChain", unlocked: true, want_chain: "0x1" }
+    assert !is_err(gate(known, switching))
+}
+
+test "an unconnected page learns nothing about the account" {
+    let hidden = Context { method: "eth_accounts", address: "0xabc", allowed: false, unlocked: true }
+    assert local(hidden).json == "[]"
+
+    let shown = Context { method: "eth_accounts", address: "0xabc", allowed: true, unlocked: true }
+    assert shown.allowed
+    assert local(shown).json == "[\"0xabc\"]"
+
+    // Unlocked but not yet connected still reveals nothing.
+    let locked = Context { method: "eth_accounts", address: "0xabc", allowed: true, unlocked: false }
+    assert local(locked).json == "[]"
+}
+
+test "chain ids answer in both the forms a page asks for" {
+    let ctx = Context { method: "eth_chainId", chain_id: "0xaa36a7" }
+    assert local(ctx).json == "\"0xaa36a7\""
+    let net = Context { method: "net_version", chain_id: "0xaa36a7" }
+    assert local(net).json == "\"11155111\""
+}
+
+fn permit2() -> str {
+    let out = "{\"primaryType\":\"PermitSingle\",\"domain\":{\"name\":\"Permit2\",\"chainId\":1},"
+    out.push("\"message\":{\"details\":{\"token\":\"0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48\",")
+    out.push("\"amount\":\"1461501637330902918203684832716283019655932542975\",\"expiration\":\"1800000000\"},")
+    out.push("\"spender\":\"0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af\"}}")
+    move out
+}
+
+test "a Permit2 payload reads as what it grants" {
+    let rows = describe_typed_params("[\"0xabc\",${json_text(permit2())}]", 1767000000u64)
+    assert row_value(rows, "Type") == "PermitSingle"
+    assert row_value(rows, "Domain") == "Permit2"
+    assert row_value(rows, "Chain") == "1"
+    assert row_value(rows, "Token") == "0xA0b8…eB48"
+    assert row_value(rows, "Amount") == "Unlimited"
+    assert row_value(rows, "Spender") == "0x66a9…A8Af"
+}
+
+test "a payload that is not Permit2 still shows its type" {
+    let rows = describe_typed_params("[{\"primaryType\":\"Order\",\"message\":{}}]", 0u64)
+    assert row_value(rows, "Type") == "Order"
+    assert row_value(rows, "Token") == ""
+}
+
+test "malformed typed data does not hide the screen" {
+    let rows = describe_typed_params("[\"not json at all\"]", 0u64)
+    assert rows.len() >= 1u64
+    assert row_value(rows, "Type") == "unknown"
+}
+
+test "an unlimited ERC-20 approval is named in a transaction too" {
+    let data = "0x095ea7b3"
+    data.push("00000000000000000000000066a9893cc07d91d95644aedd05d03f95e1dba8af")
+    data.push("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
+    let rows = describe_tx(Tx { to: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", data: move data }, default_chain())
+    assert row_value(rows, "Calls") == "approve(address,uint256)"
+    assert row_value(rows, "Allowance") == "Unlimited"
+}
+
+test "a transaction only fetches what it is missing" {
+    assert plan(Tx { to: "0xabc" }, "0xme").len() == 4u64
+    let ready = Tx { to: "0xabc", nonce: "0x1", gas: "0x5208", max_fee: "0x3b9aca00" }
+    assert plan(ready, "0xme").len() == 0u64
+}
+
+test "fees leave headroom for the next few blocks" {
+    // base 100 gwei, tip 1 gwei -> 201 gwei ceiling.
+    let got = Fetched { nonce: "0x1", gas: "0x5208", block: "{\"baseFeePerGas\":\"0x174876e800\"}", tip: "0x3b9aca00" }
+    let filled = apply(Tx { to: "0xabc" }, got)
+    assert filled.nonce == "0x1"
+    assert filled.gas == "0x5208"
+    assert filled.max_priority == "0x3b9aca00"
+    assert dec(parse_quantity(filled.max_fee)) == "201000000000"
+    assert filled.value == "0x0"
+    assert filled.data == "0x"
+}
+
+test "a node that will not quote a tip still produces a signable fee" {
+    let filled = apply(Tx { to: "0xabc" }, Fetched { nonce: "0x0", gas: "0x5208" })
+    assert filled.max_priority == "0x3b9aca00"
+    assert filled.max_fee == "0x3b9aca00"
+}
+
+test "the signing payload keeps quantities exact" {
+    let tx = Tx {
+        to: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", value: "0x0", data: "0xdeadbeef"
+        gas: "0x5208", nonce: "0x7", max_fee: "0x2e90edd000", max_priority: "0x3b9aca00"
+    }
+    let payload = for_signing(tx, "0xaa36a7")
+    assert payload.contains("\"chainId\":11155111")
+    assert payload.contains("\"nonce\":7")
+    assert payload.contains("\"gasLimit\":\"0x5208\"")
+    assert payload.contains("\"data\":\"0xdeadbeef\"")
+    assert payload.contains("\"type\":2")
+}
+
+/// Rows are a list, not a map, because the screen shows them in order.
+fn row_value(rows: Vec<Row>, label: str) -> str {
+    for i in 0u64..rows.len() {
+        if rows[i].label == label { return rows[i].value.clone() }
+    }
+    ""
+}
+
+test "a hex personal_sign message is decoded so it can be judged" {
+    // "Sign in to example.com"
+    let params = "[\"0x5369676e20696e20746f206578616d706c652e636f6d\",\"0xabc\"]"
+    assert message_from_params(params) == "Sign in to example.com"
+    // Already-plain text is left alone, and a non-hex blob is shown as it came.
+    assert decode_message("hello") == "hello"
+    assert decode_message("0xzz") == "0xzz"
+}
+
+test "typed data is found whichever argument holds it" {
+    let address_first = "[\"0xabc\",${json_text(permit2())}]"
+    assert row_value(describe_typed_params(address_first, 0u64), "Type") == "PermitSingle"
+    let payload_first = "[${permit2()},\"0xabc\"]"
+    assert row_value(describe_typed_params(payload_first, 0u64), "Type") == "PermitSingle"
+    assert row_value(describe_typed_params("[\"0xabc\"]", 0u64), "Type") == "unknown"
+}
+
+test "a switch request names its chain" {
+    assert chain_from_params("[{\"chainId\":\"0x1\"}]") == "0x1"
+    assert chain_from_params("[]") == ""
+}
+
+test "a transaction is read out of the params the page sent" {
+    let params = "[{\"to\":\"0xabc\",\"value\":\"0x2a\",\"data\":\"0xdeadbeef\"}]"
+    let tx = tx_from_params(params)
+    assert tx.to == "0xabc"
+    assert tx.value == "0x2a"
+    assert tx.data == "0xdeadbeef"
+    assert tx_from_params("[]").to == ""
+}

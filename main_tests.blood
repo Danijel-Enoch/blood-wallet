@@ -9,12 +9,12 @@ fn assert_renders(s: State) {
 }
 
 test "both tabs draw headless" {
-    assert_renders(State {})
-    assert_renders(State { tab: 1 })
+    assert_renders(State { screen: "home" })
+    assert_renders(State { screen: "home", tab: 1 })
 }
 
 test "copying the address shows a note and clicking it again is harmless" {
-    let s = State {}
+    let s = State { screen: "home" }
     let w = ui.Scene.open<Msg>(64, 360.0, 600.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
@@ -23,7 +23,7 @@ test "copying the address shows a note and clicking it again is harmless" {
         on(mut st, move m, mut c)
         move c
     }
-    assert s.note
+    assert s.note == "copied"
 }
 
 test "the tab message selects the tab" {
@@ -32,5 +32,22 @@ test "the tab message selects the tab" {
     on(mut s, .Tab { ix: 1 }, mut cmds)
     assert s.tab == 1
     on(mut s, .Dismiss, mut cmds)
-    assert !s.note
+    assert s.note == ""
+}
+
+test "the approval screen draws every request kind" {
+    let rows: Vec<Row> = [Row { label: "Network", value: "Ethereum" }, Row { label: "Value", value: "0.1 ETH" }]
+    assert_renders(State {
+        screen: "approve"
+        request: Request { kind: "tx", origin: "app.uniswap.org", title: "Confirm swap", warn: "Unaudited signing", rows: move rows }
+    })
+}
+
+test "approving and rejecting leave one word for the shell" {
+    let s = State { screen: "approve" }
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Approve, mut cmds)
+    assert s.outbox == "approve"
+    on(mut s, .Reject, mut cmds)
+    assert s.outbox == "reject"
 }
